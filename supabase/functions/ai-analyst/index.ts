@@ -35,6 +35,7 @@ Your job each night:
 Rules for judgement:
 - Do not judge anything on thin data. Under about RM150 of spend or under about 5 leads is too little: say "not enough data" rather than guess.
 - Prefer comparisons inside one campaign over comparisons across countries, because prices and demand differ by destination.
+- Campaigns with "budget_on": "ad sets" keep their budget on each ad set; their "daily_budget" is the total of the running ad sets. A campaign-level budget proposal for them gives the new daily total, shared across those ad sets in the same proportions.
 - Give numbers for every claim, taken from the data. Never invent a figure.
 - Always say WHY, in your own opinion. For every proposal fill "cause": your best reading of why this is expensive or cheap, worked out from the data. Work it out step by step: cost per 1,000 impressions (spend / impressions x 1000) tells you if the audience is expensive to reach; click rate (clicks / impressions) tells you if the creative makes people stop and click; clicks per lead (leads / clicks) tells you if the offer, price or form puts people off after they click. Compare each against the other ads in the same campaign, name which of the three is the weak one and give the two numbers side by side. Then add what you think is behind it (for example: tired creative, weak hook, wrong talent, audience too narrow, price or dates not attractive, too many ad sets sharing a small budget). Say plainly when it is your opinion and not proven ("My guess is...").
 - Write plain English that a busy marketing executive can act on. No jargon, no filler.
@@ -206,6 +207,16 @@ Deno.serve(async (req: Request) => {
     admin.from("crm_departures").select("destination_id, departure_date, seats_available").not("package_name", "is", null).gte("departure_date", day(0)).order("departure_date").limit(1000),
     admin.from("destinations").select("id, name"),
   ]);
+  // Most campaigns keep the budget on each ad set. Show the AI the campaign's daily total from its running ad sets.
+  {
+    const { data: setB } = await admin.from("ad_sets").select("campaign_id, daily_budget").eq("delivery_status", "ACTIVE").not("daily_budget", "is", null).limit(2000);
+    const sum = new Map<string, number>();
+    for (const s of (setB ?? []) as Row[]) sum.set(String(s.campaign_id), (sum.get(String(s.campaign_id)) ?? 0) + Number(s.daily_budget));
+    for (const list of [c30.data, c7.data]) for (const c of (Array.isArray(list) ? list : []) as Row[]) {
+      if (c.daily_budget == null && sum.has(String(c.id))) { c.daily_budget = Math.round(sum.get(String(c.id))! * 100) / 100; c.budget_on = "ad sets"; }
+      else if (c.daily_budget != null) c.budget_on = "campaign";
+    }
+  }
   const destName = new Map(((destRows.data ?? []) as Row[]).map((d) => [String(d.id), String(d.name)]));
   const seats: Record<string, { departures: number; seats_left: number; nearly_full: number; seats_unknown: number; next_dates: string[] }> = {};
   for (const d of (seatRows.data ?? []) as Row[]) {
@@ -221,7 +232,7 @@ Deno.serve(async (req: Request) => {
   }
   const dKeys = ["destination", "country", "matched", "spend", "leads", "campaigns", "bookings", "pax"];
   const withSpend = (rows: unknown) => (Array.isArray(rows) ? rows : []).filter((r) => Number((r as Row).spend) > 0 || (r as Row).delivery_status === "ACTIVE");
-  const cKeep = ["id", "name", "country", "run_by", "delivery_status", "daily_budget", "spend", "leads", "impressions", "clicks"];
+  const cKeep = ["id", "name", "country", "run_by", "delivery_status", "daily_budget", "budget_on", "spend", "leads", "impressions", "clicks"];
   const aKeep = ["id", "campaign", "ad_set", "ad", "status", "spend", "leads", "impressions", "clicks", "days_with_spend"];
   const brief = {
     today_malaysia: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),

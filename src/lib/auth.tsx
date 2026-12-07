@@ -62,12 +62,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       void refreshAccess();
     });
+    // Supabase sends SIGNED_IN again each time the tab gets focus back. Only a real change of person may
+    // blank the screen; otherwise the page (and any half-built ad) stays exactly as it is.
+    let currentId: string | null | undefined;
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       const u = session?.user;
-      setUser(u?.email ? { email: u.email, name: (u.user_metadata?.name as string) || nameFromEmail(u.email) } : null);
-      if (event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "USER_UPDATED") {
+      const id = u?.id ?? null;
+      const changed = currentId !== undefined && id !== currentId;
+      const first = currentId === undefined;
+      currentId = id;
+      if (first || changed) setUser(u?.email ? { email: u.email, name: (u.user_metadata?.name as string) || nameFromEmail(u.email) } : null);
+      if (changed || event === "SIGNED_OUT") {
         setAccessLoaded(false);
         // Supabase asks not to await other calls inside this callback.
+        setTimeout(() => void refreshAccess(), 0);
+      } else if (event === "USER_UPDATED") {
         setTimeout(() => void refreshAccess(), 0);
       }
     });

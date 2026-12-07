@@ -28,6 +28,7 @@ Rules:
 - Every proposal must name a real campaign or ad set from the data, with its id when you have it, and say exactly what the new daily amount should be.
 - "luqman_pending" lists what Luqman, the night analyst, already proposed and nobody has decided yet. Do not propose a change for a campaign or ad set he already covers: one campaign gets one proposal. Say in your summary where you agree or disagree with him, and use your proposals for campaigns he left out.
 - "notebook" includes reasons staff gave when they rejected a proposal (lessons starting "Staff rejected"). Follow them: do not propose again what staff turned down for a reason that still holds.
+- Campaigns with "budget_on": "ad sets" keep their budget on each ad set; their "daily_budget" is the total of the running ad sets. A campaign-level proposal for them gives the new daily total, and it is shared across those ad sets in the same proportions.
 - Give numbers for every claim. Never invent a figure. Plain English, no jargon.
 
 Hand in your work by calling submit_plan once: summary first, then proposals (most valuable first, at most 6), then the allocation table. Keep it short: no field over 40 words, and at most 15 allocation rows (destinations with spend only).`;
@@ -112,6 +113,16 @@ Deno.serve(async (req: Request) => {
     admin.from("ai_learnings").select("lesson, confidence").eq("is_active", true).order("id", { ascending: false }).limit(40),
     admin.from("proposals").select("action_type, target, how").eq("status", "pending").eq("agent", "analyst").eq("is_sample", false).limit(12),
   ]);
+  // Most campaigns keep the budget on each ad set. Show the AI the campaign's daily total from its running ad sets.
+  {
+    const { data: setB } = await admin.from("ad_sets").select("campaign_id, daily_budget").eq("delivery_status", "ACTIVE").not("daily_budget", "is", null).limit(2000);
+    const sum = new Map<string, number>();
+    for (const s of (setB ?? []) as Row[]) sum.set(String(s.campaign_id), (sum.get(String(s.campaign_id)) ?? 0) + Number(s.daily_budget));
+    for (const list of [camps.data]) for (const c of (Array.isArray(list) ? list : []) as Row[]) {
+      if (c.daily_budget == null && sum.has(String(c.id))) { c.daily_budget = Math.round(sum.get(String(c.id))! * 100) / 100; c.budget_on = "ad sets"; }
+      else if (c.daily_budget != null) c.budget_on = "campaign";
+    }
+  }
   const destName = new Map(((dests.data ?? []) as Row[]).map((d) => [String(d.id), String(d.name)]));
   type Seat = { departures: number; seats_left: number; nearly_full: number; full_or_closed: number; seats_unknown: number; sellable_3_to_10_weeks: number; next_sellable: string[]; nothing_to_sell: boolean; seats_complete: boolean };
   const seats: Record<string, Seat> = {};
@@ -144,7 +155,7 @@ Deno.serve(async (req: Request) => {
     destinations_last_14_days: keep((d14.data as Row | null)?.rows, dKeys),
     destinations_last_7_days: keep((d7.data as Row | null)?.rows, dKeys),
     seats_by_destination: seats,
-    campaigns_last_7_days: keep(((camps.data ?? []) as Row[]).filter((c) => Number(c.spend) > 0 || c.delivery_status === "ACTIVE"), ["id", "name", "destination", "delivery_status", "daily_budget", "spend", "leads"]),
+    campaigns_last_7_days: keep(((camps.data ?? []) as Row[]).filter((c) => Number(c.spend) > 0 || c.delivery_status === "ACTIVE"), ["id", "name", "destination", "delivery_status", "daily_budget", "budget_on", "spend", "leads"]),
     luqman_pending: luqman.data ?? [],
     notebook: lessons.data ?? [],
   };

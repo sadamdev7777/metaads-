@@ -241,6 +241,49 @@ Deno.serve(async (req: Request) => {
         if (!c) throw new Error("Could not find the campaign of this ad set.");
         targetLevel = "campaign"; targetEntity = c; targetMeta = String(c.meta_campaign_id); before = await read(targetMeta);
       }
+      // Most of our campaigns keep the budget on each ad set, not on the campaign. Then the new amount is the
+      // campaign's new daily total, shared across its running ad sets in the same proportions as today.
+      if (targetLevel === "campaign" && before.daily_budget == null) {
+        const res = await fetch(`${GRAPH}/${targetMeta}/adsets?fields=id,name,status,daily_budget&limit=100`, { headers: auth });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok || out.error) throw new Error(String(out?.error?.message ?? `Meta answered with status ${res.status}`));
+        const sets = ((out.data ?? []) as Row[])
+          .filter((x) => x.status === "ACTIVE" && x.daily_budget != null && Number(x.daily_budget) > 0)
+          .map((x) => ({ id: String(x.id), name: String(x.name ?? x.id), b: Number(x.daily_budget) / 100 }));
+        if (!sets.length) throw new Error("This campaign has no running ad set with a daily budget (it may use a lifetime budget). Change it in Ads Manager.");
+        const total = Math.round(sets.reduce((a, s) => a + s.b, 0) * 100) / 100;
+        const label = sets.length === 1 ? `${before.name} › ${sets[0].name}` : `${before.name} (${sets.length} running ad sets together)`;
+        const next = Math.round(Number(body.new_daily_budget) * 100) / 100;
+        const limit = total * (1 + maxRaisePct / 100);
+        if (!Number.isFinite(next) || next < 5 * sets.length) return json({ ok: false, need_budget: true, current: total, max: Math.floor(limit), level: "ad_set", name: label, error: `Enter the new daily budget in RM for the whole campaign (at least RM${5 * sets.length}).` });
+        if (next > total && !mayRaise) return json({ ok: false, error: "Raising a budget needs an admin, or someone given that right in Settings, Users." });
+        if (next > limit + 0.001) return json({ ok: false, need_budget: true, current: total, max: Math.floor(limit), level: "ad_set", name: label, error: `That is more than ${maxRaisePct}% above the current RM${total}. The most allowed in one step is RM${Math.floor(limit)}.` });
+        const done: string[] = [];
+        const failed: string[] = [];
+        for (const s of sets) {
+          const nb = Math.max(5, Math.round((s.b * next) / total * 100) / 100);
+          const { data: local } = await admin.from("ad_sets").select("id").eq("meta_adset_id", s.id).maybeSingle();
+          let b4: Awaited<ReturnType<typeof read>> | null = null;
+          try {
+            b4 = await read(s.id);
+            await write(s.id, { daily_budget: String(Math.round(nb * 100)) });
+            const after = await read(s.id);
+            await admin.from("ads_actions").insert({ proposal_id: p.id, kind, level: "ad_set", entity_id: local?.id ?? null, meta_id: s.id, entity_name: s.name, before: b4, after, ok: true, by_email: email });
+            await mirror("ad_set", local?.id ?? null, after);
+            done.push(`${s.name} RM${s.b}→RM${nb}`);
+          } catch (e) {
+            const m = e instanceof Error ? e.message : String(e);
+            await admin.from("ads_actions").insert({ proposal_id: p.id, kind, level: "ad_set", entity_id: local?.id ?? null, meta_id: s.id, entity_name: s.name, before: b4 ?? {}, after: {}, ok: false, error: m, by_email: email });
+            failed.push(`${s.name}: ${m}`);
+          }
+        }
+        if (!done.length) return json({ ok: false, error: `Nothing was changed. ${failed.join(" ")}` });
+        const summary = `Changed the daily budget of campaign “${before.name}” from RM${total} to about RM${next} in Meta, on its ad sets: ${done.join("; ")}`;
+        const note = failed.length ? `${summary}. Not changed: ${failed.join("; ")}` : summary;
+        await admin.from("proposals").update({ status: "applied", decided_by: who.user.id, decided_by_email: email, decided_at: new Date().toISOString(), applied_at: new Date().toISOString(), apply_note: note }).eq("id", p.id);
+        await admin.from("activity_log").insert({ user_id: who.user.id, user_email: email, action: `${note} (approved proposal)`, area: "Approvals" });
+        return json({ ok: true, note });
+      }
       if (before.daily_budget == null) throw new Error("This campaign has no daily budget to change (it may use a lifetime budget). Change it in Ads Manager.");
       const next = Math.round(Number(body.new_daily_budget) * 100) / 100;
       if (!Number.isFinite(next) || next < 5) return json({ ok: false, need_budget: true, current: before.daily_budget, max: Math.floor(before.daily_budget * (1 + maxRaisePct / 100)), level: targetLevel, name: before.name, error: "Enter the new daily budget in RM (at least RM5)." });

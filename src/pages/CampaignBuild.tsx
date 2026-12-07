@@ -23,8 +23,18 @@ export default function CampaignBuild() {
   const { user } = useAuth();
   const { act } = useStore();
   const email = user?.email ?? "";
-  const [b, setB] = useState<Build>(() => loadSaved() ?? blankBuild(email));
-  const restored = useRef(Boolean(loadSaved()));
+  // Opened from a campaign's page ("Add ad set"): start with that campaign chosen, unless a draft for it is already open.
+  const link = useMemo(() => {
+    const q = new URLSearchParams(window.location.search);
+    return { campaign: q.get("campaign") ?? "", dest: q.get("dest") ?? "" };
+  }, []);
+  const [b, setB] = useState<Build>(() => {
+    const saved = loadSaved();
+    if (!link.campaign) return saved ?? blankBuild(email);
+    if (saved && saved.where === "existing" && saved.campaign_id === link.campaign) return saved;
+    return { ...blankBuild(email), where: "existing", campaign_id: link.campaign, dest: link.dest };
+  });
+  const restored = useRef(Boolean(loadSaved()) && (!link.campaign || loadSaved()?.campaign_id === link.campaign));
   const [open, setOpen] = useState(1);
   const [opts, setOpts] = useState<Options | null>(null);
   const [dests, setDests] = useState<Destination[]>([]);

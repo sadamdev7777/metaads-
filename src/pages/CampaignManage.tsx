@@ -52,6 +52,7 @@ export default function CampaignManage() {
   }
 
   const c = data?.campaign;
+  const setTotal = (data?.ad_sets ?? []).filter((s) => s.delivery_status === "ACTIVE" && s.daily_budget != null).reduce((a, s) => a + Number(s.daily_budget), 0);
   if (data && !c) return <PageHead title="Campaign not found" sub="It may have been removed. Go back to Campaigns and sync with Meta." />;
 
   const Toggle = ({ level, row }: { level: Level; row: { id: string; name: string; delivery_status: string | null } }) => {
@@ -123,13 +124,16 @@ export default function CampaignManage() {
             <Pill tone={delivery(c.delivery_status).tone}>{delivery(c.delivery_status).text}</Pill>
             {c.destination ? <Pill tone="t">{c.destination}</Pill> : <Pill tone="a">No destination</Pill>}
             {c.run_by && <span className="text-[13px] text-muted">Run by {c.run_by}</span>}
-            <span className="text-[13px] text-muted">{c.daily_budget ? `Campaign budget ${rm(c.daily_budget)} a day` : "Budget is set on each ad set"}</span>
+            <span className="text-[13px] text-muted">{c.daily_budget ? `Campaign budget ${rm(c.daily_budget)} a day` : `Budget is set on each ad set${setTotal ? `: ${rm(setTotal)} a day together for the running ones` : ""}`}</span>
             <span className="ml-auto flex flex-wrap gap-2">
               {c.daily_budget != null && (
                 <Btn small kind="s" onClick={() => setAsk({ level: "campaign", id: c.id, name: c.name, kind: "budget", current: c.daily_budget })}>
                   Change budget
                 </Btn>
               )}
+              <Link to={`/campaigns/new?campaign=${encodeURIComponent(c.id)}${c.destination_id ? `&dest=${encodeURIComponent(c.destination_id)}` : ""}`} className="flex min-h-[36px] sm:min-h-[44px] items-center rounded-lg bg-brand px-3 text-sm font-bold text-white no-underline">
+                Add ad set
+              </Link>
               <Toggle level="campaign" row={c} />
             </span>
           </div>
@@ -137,7 +141,7 @@ export default function CampaignManage() {
         </Card>
       )}
 
-      {data && data.ad_sets.length === 0 && <Card><div className="text-sm">This campaign has no ad sets. Create the first one in Ads Manager, then sync.</div></Card>}
+      {data && data.ad_sets.length === 0 && <Card><div className="text-sm">This campaign has no ad sets. Press Add ad set above to create the first one.</div></Card>}
 
       {data?.ad_sets.map((s: AdSetRow) => (
         <Card key={s.id}>
