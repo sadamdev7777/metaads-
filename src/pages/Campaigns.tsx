@@ -3,8 +3,9 @@ import { Link } from "react-router-dom";
 import { B, Btn, Card, PageHead, Pill, RunBy, Mini } from "../components/ui";
 import { useAuth } from "../lib/auth";
 import { useEffect } from "react";
-import { type CampaignRow, type Destination, count, cpl, delivery, PERIODS, fetchDepartures, fetchDestinations, guessRunBy, period, rm, saveTag, syncNow, useCampaignsIn, useMonthTotals, when, spanText } from "../lib/live";
+import { type AdSetRow, type CampaignRow, type Destination, count, cpl, delivery, PERIODS, fetchDepartures, fetchDestinations, fetchManaged, guessRunBy, period, rm, saveTag, syncNow, useCampaignsIn, useMonthTotals, when, spanText } from "../lib/live";
 import { useStore } from "../lib/store";
+import { supabase } from "../lib/supabase";
 import { ScheduleStrip } from "../components/AdSchedule";
 import { DestPicker } from "../components/DestPicker";
 
@@ -51,6 +52,29 @@ export default function Campaigns() {
   }, []);
   const COUNTRIES = useMemo(() => Array.from(new Set(dests.map((d) => d.country))).sort(), [dests]);
   const [busy, setBusy] = useState(false);
+  // Most campaigns keep their budget on each ad set: add those up, and open a campaign to see each ad set.
+  const [setBudget, setSetBudget] = useState<Map<string, { total: number; n: number }>>(new Map());
+  const [openSets, setOpenSets] = useState<Record<string, AdSetRow[] | "loading">>({});
+  useEffect(() => {
+    if (!supabase) return;
+    void supabase.from("ad_sets").select("campaign_id, daily_budget").eq("delivery_status", "ACTIVE").not("daily_budget", "is", null).limit(3000).then(({ data: sb }) => {
+      const m = new Map<string, { total: number; n: number }>();
+      for (const r of sb ?? []) {
+        const k = String(r.campaign_id);
+        const x = m.get(k) ?? { total: 0, n: 0 };
+        m.set(k, { total: x.total + Number(r.daily_budget), n: x.n + 1 });
+      }
+      setSetBudget(m);
+    });
+  }, [data]);
+  useEffect(() => setOpenSets({}), [range]);
+  async function toggleSets(id: string) {
+    if (openSets[id]) return setOpenSets((o) => { const n = { ...o }; delete n[id]; return n; });
+    setOpenSets((o) => ({ ...o, [id]: "loading" }));
+    const m = await fetchManaged(id, range);
+    setOpenSets((o) => ({ ...o, [id]: m.ad_sets ?? [] }));
+  }
+  const budgetOf = (c: CampaignRow) => (c.daily_budget ? { amount: c.daily_budget, note: "campaign" } : setBudget.get(c.id) ? { amount: setBudget.get(c.id)!.total, note: `${setBudget.get(c.id)!.n} ad set${setBudget.get(c.id)!.n === 1 ? "" : "s"}` } : null);
   const [filters, setFilters] = useState(false);
 
   const people = useMemo(() => Array.from(new Set(data.map((c) => c.run_by).filter(Boolean) as string[])).sort(), [data]);
@@ -270,9 +294,24 @@ export default function Campaigns() {
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
                           <span>{c.spend ? <b className="text-ink">{rm(c.spend)}</b> : "No spend"}</span>
                           {c.leads ? <span><b className="text-ink">{count(c.leads)}</b> leads · <b className="text-ink">{cpl(c.spend, c.leads)}</b> each</span> : c.spend ? <span>no leads</span> : null}
-                          {c.daily_budget ? <span>RM{c.daily_budget}/day</span> : null}
+                          {budgetOf(c) ? <span>{rm(budgetOf(c)!.amount)}/day ({budgetOf(c)!.note})</span> : null}
                           {c.run_by ? <span>by {c.run_by}</span> : null}
+                          <button type="button" onClick={() => void toggleSets(c.id)} className="border-0 bg-transparent p-0 text-[12px] font-semibold text-brand underline">{openSets[c.id] ? "Hide ad sets" : "Ad sets"}</button>
                         </div>
+                        {openSets[c.id] && (
+                          <ul className="m-0 mt-1.5 list-none rounded-lg bg-ground p-2 text-[12px]">
+                            {openSets[c.id] === "loading" ? <li className="text-muted">Loading…</li> : (openSets[c.id] as AdSetRow[]).length === 0 ? <li className="text-muted">No ad sets.</li> :
+                              [...(openSets[c.id] as AdSetRow[])].sort((a, b) => Number(b.delivery_status === "ACTIVE") - Number(a.delivery_status === "ACTIVE") || b.spend - a.spend).map((s) => (
+                                <li key={s.id} className="border-b border-line py-1.5 last:border-0">
+                                  <div className="flex items-start gap-2"><span className="min-w-0 flex-1 break-words font-semibold">{s.name}</span><Pill tone={delivery(s.delivery_status).tone}>{delivery(s.delivery_status).text}</Pill></div>
+                                  <div className="text-muted">
+                                    {s.daily_budget ? <b className="text-ink">{rm(s.daily_budget)}/day</b> : "budget on campaign"}
+                                    {s.spend ? ` · ${rm(s.spend)}` : " · no spend"}{s.leads ? ` · ${count(s.leads)} leads · ${cpl(s.spend, s.leads)} each` : ""}
+                                  </div>
+                                </li>
+                              ))}
+                          </ul>
+                        )}
                         {editing ? (
                           <div className="mt-2 flex flex-col gap-2 rounded-lg bg-[#F1F8F5] px-3 py-3">
                             <DestPicker dests={dests} value={edit.dest} email={user?.email ?? ""} onChange={(id) => setEdit({ ...edit, dest: id })} onCreated={setDests} />
@@ -363,6 +402,9 @@ export default function Campaigns() {
                   <tr>
                     <td className={cell} style={c.country ? { paddingLeft: 24 } : undefined}>
                       <Link to={`/campaigns/${c.id}`} className="font-bold">{c.name}</Link>
+                      <button type="button" onClick={() => void toggleSets(c.id)} aria-expanded={Boolean(openSets[c.id])} className="ml-2 border-0 bg-transparent p-0 text-[12px] font-semibold text-brand underline">
+                        {openSets[c.id] ? "Hide ad sets" : "Ad sets"}
+                      </button>
                       <Mini>
                         {c.spend ? rm(c.spend) : "No spend"}
                         {c.leads ? ` · ${count(c.leads)} leads · ${cpl(c.spend, c.leads)} each` : c.spend ? " · no leads" : ""}
@@ -392,7 +434,14 @@ export default function Campaigns() {
                     <td className={cell}>
                       <Pill tone={d.tone}>{d.text}</Pill>
                     </td>
-                    <td className={`${cell} text-right`}>{c.daily_budget ? rm(c.daily_budget) : ""}</td>
+                    <td className={`${cell} text-right`}>
+                      {budgetOf(c) ? (
+                        <>
+                          {rm(budgetOf(c)!.amount)}
+                          <Mini>{budgetOf(c)!.note === "campaign" ? "on campaign" : `total of ${budgetOf(c)!.note}`}</Mini>
+                        </>
+                      ) : ""}
+                    </td>
                     <td className={`${cell} text-right`}>{c.spend ? rm(c.spend) : ""}</td>
                     <td className={`${cell} text-right`}>{c.leads ? count(c.leads) : ""}</td>
                     <td className={`${cell} text-right`}>{cpl(c.spend, c.leads)}</td>
@@ -413,6 +462,32 @@ export default function Campaigns() {
                       )}
                     </td>
                   </tr>
+                  {openSets[c.id] && (
+                    openSets[c.id] === "loading" ? (
+                      <tr><td colSpan={9} className="border-b border-line bg-[#FAFBFA] px-3 py-2 pl-12 text-[13px] text-muted">Loading ad sets…</td></tr>
+                    ) : (openSets[c.id] as AdSetRow[]).length === 0 ? (
+                      <tr><td colSpan={9} className="border-b border-line bg-[#FAFBFA] px-3 py-2 pl-12 text-[13px] text-muted">No ad sets.</td></tr>
+                    ) : (
+                      [...(openSets[c.id] as AdSetRow[])].sort((a, b) => Number(b.delivery_status === "ACTIVE") - Number(a.delivery_status === "ACTIVE") || b.spend - a.spend).map((s) => {
+                        const sd = delivery(s.delivery_status);
+                        const sc = "border-b border-line bg-[#FAFBFA] px-3 py-2 align-top text-[13px]";
+                        return (
+                          <tr key={s.id}>
+                            <td className={sc} style={{ paddingLeft: 48 }} colSpan={3}>
+                              <span className="text-muted">Ad set · </span>{s.name}
+                              <Mini>{count(s.ads.length)} ad{s.ads.length === 1 ? "" : "s"}, {count(s.ads.filter((a) => a.delivery_status === "ACTIVE").length)} running</Mini>
+                            </td>
+                            <td className={sc}><Pill tone={sd.tone}>{sd.text}</Pill></td>
+                            <td className={`${sc} text-right`}>{s.daily_budget ? rm(s.daily_budget) : c.daily_budget ? <span className="text-muted">campaign</span> : ""}</td>
+                            <td className={`${sc} text-right`}>{s.spend ? rm(s.spend) : ""}</td>
+                            <td className={`${sc} text-right`}>{s.leads ? count(s.leads) : ""}</td>
+                            <td className={`${sc} text-right`}>{cpl(s.spend, s.leads)}</td>
+                            <td className={sc}><Link to={`/campaigns/${c.id}`} className="text-[12px]">Change</Link></td>
+                          </tr>
+                        );
+                      })
+                    )
+                  )}
                   </Fragment>
                 );
               })}
